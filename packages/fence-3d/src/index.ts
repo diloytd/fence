@@ -6,8 +6,10 @@ export type {
   FoundationType,
   SlopeType,
   CornersCount,
+  FenceVertex,
+  FenceOpeningPlacement,
 } from './types';
-export { computeFenceGeometry } from './utils/geometry';
+export { computeFenceGeometry, buildSegmentsFromVertices } from './utils/geometry';
 export { mapCalculatorToFence3D } from './utils/calculator-mapper';
 export type { CalculatorFormValues } from './utils/calculator-mapper';
 export { useFenceGeometry } from './hooks/useFenceGeometry';

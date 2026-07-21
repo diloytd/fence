@@ -8,6 +8,8 @@ interface FenceLagsProps {
   geometry: FenceGeometry;
   fenceType: FenceType;
   lagMaterial: THREE.MeshStandardMaterial;
+  highlightedSegmentIndex?: number;
+  onSegmentHover?: (segmentIndex: number) => void;
 }
 
 /**
@@ -15,7 +17,13 @@ interface FenceLagsProps {
  * @param {FenceLagsProps} props - Свойства компонента лаг.
  * @returns {JSX.Element | null} Группа лаг или null для типов без лаг.
  */
-export const FenceLags = ({ geometry, fenceType, lagMaterial }: FenceLagsProps) => {
+export const FenceLags = ({
+  geometry,
+  fenceType,
+  lagMaterial,
+  highlightedSegmentIndex = -1,
+  onSegmentHover,
+}: FenceLagsProps) => {
   const [tooltip, setTooltip] = useState<TooltipInfo | null>(null);
   const usesLags = fenceType === 'profiled' || fenceType === 'picket';
 
@@ -25,11 +33,17 @@ export const FenceLags = ({ geometry, fenceType, lagMaterial }: FenceLagsProps) 
 
   const { bays, lagYPositions, lagSize } = geometry;
 
-  const handlePointerOver = () => {
+  const handlePointerOver = (segmentIndex: number) => {
+    onSegmentHover?.(segmentIndex);
     setTooltip({
       title: 'Лага',
       description: `${Math.round(lagSize.width * 1000)}×${Math.round(lagSize.depth * 1000)} мм, ${lagYPositions.length} ряд(а)`,
     });
+  };
+
+  const handlePointerOut = () => {
+    onSegmentHover?.(-1);
+    setTooltip(null);
   };
 
   return (
@@ -38,15 +52,22 @@ export const FenceLags = ({ geometry, fenceType, lagMaterial }: FenceLagsProps) 
         lagYPositions.map((lagY, lagIndex) => {
           const center = getBayCenter(bay.start, bay.end);
           const tiltX = getBayTiltX(bay.startHeight, bay.endHeight, bay.length);
+          const isHighlighted = bay.segmentIndex === highlightedSegmentIndex;
+          const material = isHighlighted ? lagMaterial.clone() : lagMaterial;
+
+          if (isHighlighted) {
+            material.emissive = new THREE.Color('#2563eb');
+            material.emissiveIntensity = 0.35;
+          }
 
           return (
             <mesh
               key={`lag-${bayIndex}-${lagIndex}`}
-              material={lagMaterial}
+              material={material}
               position={[center[0], lagY, center[2]]}
               rotation={[tiltX, bay.rotationY, 0]}
-              onPointerOver={handlePointerOver}
-              onPointerOut={() => setTooltip(null)}
+              onPointerOver={() => handlePointerOver(bay.segmentIndex)}
+              onPointerOut={handlePointerOut}
             >
               <boxGeometry args={[bay.length, lagSize.depth, lagSize.width]} />
             </mesh>
@@ -84,6 +105,8 @@ interface FillingsProps {
   meshMaterial: THREE.MeshStandardMaterial;
   mesh3dMaterial: THREE.MeshStandardMaterial;
   metalThickness: number;
+  highlightedSegmentIndex?: number;
+  onSegmentHover?: (segmentIndex: number) => void;
 }
 
 /**
@@ -100,8 +123,18 @@ export const FenceFillings = ({
   meshMaterial,
   mesh3dMaterial,
   metalThickness,
+  highlightedSegmentIndex = -1,
+  onSegmentHover,
 }: FillingsProps) => {
   const fillBays = bays.filter((bay) => !bay.isOpening);
+
+  const handlePointerOver = (segmentIndex: number) => {
+    onSegmentHover?.(segmentIndex);
+  };
+
+  const handlePointerOut = () => {
+    onSegmentHover?.(-1);
+  };
 
   return (
     <group>
@@ -110,6 +143,11 @@ export const FenceFillings = ({
         const avgHeight = getBayAverageHeight(bay.startHeight, bay.endHeight);
         const tiltX = getBayTiltX(bay.startHeight, bay.endHeight, bay.length);
         const key = `fill-${index}`;
+        const isHighlighted = bay.segmentIndex === highlightedSegmentIndex;
+        const hoverProps = {
+          onPointerOver: () => handlePointerOver(bay.segmentIndex),
+          onPointerOut: handlePointerOut,
+        };
 
         if (fenceType === 'profiled') {
           return (
@@ -119,8 +157,10 @@ export const FenceFillings = ({
               center={center}
               avgHeight={avgHeight}
               tiltX={tiltX}
+              fillMaterial={fillMaterial}
               sheetDepth={geometry.sheetDepth}
-              material={fillMaterial}
+              isHighlighted={isHighlighted}
+              hoverProps={hoverProps}
             />
           );
         }
@@ -135,6 +175,8 @@ export const FenceFillings = ({
               tiltX={tiltX}
               material={fillPicketMaterial}
               sheetDepth={geometry.sheetDepth}
+              isHighlighted={isHighlighted}
+              hoverProps={hoverProps}
             />
           );
         }
@@ -149,6 +191,8 @@ export const FenceFillings = ({
               tiltX={tiltX}
               material={meshMaterial}
               wireSize={metalThickness / 1000}
+              isHighlighted={isHighlighted}
+              hoverProps={hoverProps}
             />
           );
         }
@@ -162,6 +206,8 @@ export const FenceFillings = ({
             tiltX={tiltX}
             material={mesh3dMaterial}
             wireSize={Math.max(metalThickness / 800, 0.004)}
+            isHighlighted={isHighlighted}
+            hoverProps={hoverProps}
           />
         );
       })}
@@ -174,12 +220,38 @@ interface PanelProps {
   center: [number, number, number];
   avgHeight: number;
   tiltX: number;
+  isHighlighted?: boolean;
+  hoverProps?: {
+    onPointerOver: () => void;
+    onPointerOut: () => void;
+  };
 }
 
 interface ProfiledPanelProps extends PanelProps {
   sheetDepth: number;
-  material: THREE.MeshStandardMaterial;
+  fillMaterial: THREE.MeshStandardMaterial;
 }
+
+/**
+ * Возвращает материал с подсветкой для выделенной стороны.
+ * @param {THREE.MeshStandardMaterial} baseMaterial - Базовый материал.
+ * @param {boolean} isHighlighted - Нужна ли подсветка.
+ * @returns {THREE.MeshStandardMaterial} Материал для рендера.
+ */
+const getPanelMaterial = (
+  baseMaterial: THREE.MeshStandardMaterial,
+  isHighlighted = false,
+): THREE.MeshStandardMaterial => {
+  if (!isHighlighted) {
+    return baseMaterial;
+  }
+
+  const material = baseMaterial.clone();
+  material.emissive = new THREE.Color('#2563eb');
+  material.emissiveIntensity = 0.35;
+
+  return material;
+};
 
 /**
  * Панель профнастила с волнами.
@@ -192,12 +264,19 @@ const ProfiledPanel = ({
   avgHeight,
   tiltX,
   sheetDepth,
-  material,
+  fillMaterial,
+  isHighlighted = false,
+  hoverProps,
 }: ProfiledPanelProps) => {
   const waveCount = Math.max(Math.round(bay.length / 0.35), 2);
+  const material = getPanelMaterial(fillMaterial, isHighlighted);
 
   return (
-    <group position={[center[0], avgHeight / 2, center[2]]} rotation={[tiltX, bay.rotationY, 0]}>
+    <group
+      position={[center[0], avgHeight / 2, center[2]]}
+      rotation={[tiltX, bay.rotationY, 0]}
+      {...hoverProps}
+    >
       <mesh material={material} position={[0, 0, sheetDepth * 2]}>
         <boxGeometry args={[bay.length, avgHeight, sheetDepth]} />
       </mesh>
@@ -236,13 +315,20 @@ const PicketPanel = ({
   tiltX,
   material,
   sheetDepth,
+  isHighlighted = false,
+  hoverProps,
 }: PicketPanelProps) => {
   const picketWidth = 0.1;
   const gap = 0.05;
   const count = Math.max(Math.floor(bay.length / (picketWidth + gap)), 1);
+  const panelMaterial = getPanelMaterial(material, isHighlighted);
 
   return (
-    <group position={[center[0], avgHeight / 2, center[2]]} rotation={[tiltX, bay.rotationY, 0]}>
+    <group
+      position={[center[0], avgHeight / 2, center[2]]}
+      rotation={[tiltX, bay.rotationY, 0]}
+      {...hoverProps}
+    >
       {Array.from({ length: count }).map((_, picketIndex) => {
         const x = -bay.length / 2 + picketWidth / 2 + picketIndex * (picketWidth + gap);
         const offsetZ = picketIndex % 2 === 0 ? 0 : sheetDepth * 2;
@@ -250,7 +336,7 @@ const PicketPanel = ({
         return (
           <mesh
             key={`picket-${picketIndex}`}
-            material={material}
+            material={panelMaterial}
             position={[x, 0, offsetZ]}
           >
             <boxGeometry args={[picketWidth, avgHeight, sheetDepth * 3]} />
@@ -278,18 +364,25 @@ const RabitsaPanel = ({
   tiltX,
   material,
   wireSize,
+  isHighlighted = false,
+  hoverProps,
 }: RabitsaPanelProps) => {
   const cellSize = 0.05;
   const cols = Math.max(Math.floor(bay.length / cellSize), 2);
   const rows = Math.max(Math.floor(avgHeight / cellSize), 2);
+  const panelMaterial = getPanelMaterial(material, isHighlighted);
 
   return (
-    <group position={[center[0], avgHeight / 2, center[2]]} rotation={[tiltX, bay.rotationY, 0]}>
+    <group
+      position={[center[0], avgHeight / 2, center[2]]}
+      rotation={[tiltX, bay.rotationY, 0]}
+      {...hoverProps}
+    >
       {Array.from({ length: cols + 1 }).map((_, colIndex) => {
         const x = -bay.length / 2 + colIndex * (bay.length / cols);
 
         return (
-          <mesh key={`v-${colIndex}`} material={material} position={[x, 0, 0]}>
+          <mesh key={`v-${colIndex}`} material={panelMaterial} position={[x, 0, 0]}>
             <boxGeometry args={[wireSize, avgHeight, wireSize]} />
           </mesh>
         );
@@ -298,7 +391,7 @@ const RabitsaPanel = ({
         const y = -avgHeight / 2 + rowIndex * (avgHeight / rows);
 
         return (
-          <mesh key={`h-${rowIndex}`} material={material} position={[0, y, 0]}>
+          <mesh key={`h-${rowIndex}`} material={panelMaterial} position={[0, y, 0]}>
             <boxGeometry args={[bay.length, wireSize, wireSize]} />
           </mesh>
         );
@@ -324,27 +417,34 @@ const Mesh3DPanel = ({
   tiltX,
   material,
   wireSize,
+  isHighlighted = false,
+  hoverProps,
 }: Mesh3DPanelProps) => {
   const ribs = Math.max(Math.floor(bay.length / 0.25), 2);
+  const panelMaterial = getPanelMaterial(material, isHighlighted);
 
   return (
-    <group position={[center[0], avgHeight / 2, center[2]]} rotation={[tiltX, bay.rotationY, 0]}>
-      <mesh material={material}>
+    <group
+      position={[center[0], avgHeight / 2, center[2]]}
+      rotation={[tiltX, bay.rotationY, 0]}
+      {...hoverProps}
+    >
+      <mesh material={panelMaterial}>
         <boxGeometry args={[bay.length, avgHeight, wireSize * 2]} />
       </mesh>
       {Array.from({ length: ribs }).map((_, ribIndex) => {
         const x = -bay.length / 2 + (ribIndex + 0.5) * (bay.length / ribs);
 
         return (
-          <mesh key={`rib-${ribIndex}`} material={material} position={[x, 0, wireSize * 3]} rotation={[0, 0, Math.PI / 6]}>
+          <mesh key={`rib-${ribIndex}`} material={panelMaterial} position={[x, 0, wireSize * 3]} rotation={[0, 0, Math.PI / 6]}>
             <boxGeometry args={[wireSize, avgHeight * 0.95, wireSize * 4]} />
           </mesh>
         );
       })}
-      <mesh material={material} position={[0, avgHeight * 0.25, wireSize * 2]}>
+      <mesh material={panelMaterial} position={[0, avgHeight * 0.25, wireSize * 2]}>
         <boxGeometry args={[bay.length, wireSize, wireSize]} />
       </mesh>
-      <mesh material={material} position={[0, -avgHeight * 0.25, wireSize * 2]}>
+      <mesh material={panelMaterial} position={[0, -avgHeight * 0.25, wireSize * 2]}>
         <boxGeometry args={[bay.length, wireSize, wireSize]} />
       </mesh>
     </group>

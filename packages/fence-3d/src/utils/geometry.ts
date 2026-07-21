@@ -2,7 +2,9 @@ import type {
   CornersCount,
   FenceBay,
   FenceGeometry,
+  FenceOpeningPlacement,
   FenceSegment,
+  FenceVertex,
   PostPlacement,
   ProfileSize,
   SlopeType,
@@ -86,7 +88,7 @@ const createBayFromDistances = (
   baseHeight: number,
   slope: SlopeType,
   segmentPosts: PostPlacement[],
-  opening?: { isOpening: true; openingType: 'gate' | 'wicket' },
+  opening?: { isOpening: true; openingType: 'gate' | 'wicket' | 'sliding-gate' },
 ): FenceBay | null => {
   const bayLength = distanceEnd - distanceStart;
 
@@ -243,6 +245,47 @@ const buildClosedPolygonSegments = (perimeter: number, sides: number): FenceSegm
       length: sideLength,
       rotationY: Math.atan2(-dz, dx),
       index: offset,
+    });
+  }
+
+  return segments;
+};
+
+/**
+ * Строит сегменты контура из массива вершин схемы участка.
+ * @param {FenceVertex[]} vertices - Вершины контура в метрах.
+ * @param {boolean} [closed=true] - Замкнут ли контур.
+ * @returns {FenceSegment[]} Сегменты сторон забора.
+ */
+export const buildSegmentsFromVertices = (
+  vertices: FenceVertex[],
+  closed = true,
+): FenceSegment[] => {
+  if (vertices.length < 2) {
+    return [];
+  }
+
+  const points: Array<[number, number, number]> = vertices.map((vertex) => [vertex.x, 0, vertex.z]);
+  const segmentCount = closed ? points.length : points.length - 1;
+  const segments: FenceSegment[] = [];
+
+  for (let index = 0; index < segmentCount; index += 1) {
+    const start = points[index];
+    const end = points[(index + 1) % points.length];
+    const dx = end[0] - start[0];
+    const dz = end[2] - start[2];
+    const length = Math.sqrt(dx * dx + dz * dz);
+
+    if (length < 0.01) {
+      continue;
+    }
+
+    segments.push({
+      start,
+      end,
+      length,
+      rotationY: Math.atan2(-dz, dx),
+      index: segments.length,
     });
   }
 
@@ -449,15 +492,62 @@ export const buildPosts = (
 };
 
 /**
- * Формирует пролёты на одном сегменте с учётом проёмов в центре передней стороны.
+ * Преобразует размещения проёмов в интервалы вдоль сегмента.
+ * @param {FenceSegment} segment - Сегмент контура.
+ * @param {FenceOpeningPlacement[]} openings - Проёмы на сторонах.
+ * @returns {Array<{ start: number; end: number; openingType: 'gate' | 'wicket' | 'sliding-gate' }>} Интервалы проёмов.
+ */
+const getSegmentOpeningIntervals = (
+  segment: FenceSegment,
+  openings: FenceOpeningPlacement[],
+): Array<{ start: number; end: number; openingType: 'gate' | 'wicket' | 'sliding-gate' }> => (
+  openings
+    .filter((opening) => opening.segmentIndex === segment.index)
+    .map((opening) => {
+      const halfWidth = opening.width / 2;
+      const center = opening.position * segment.length;
+
+      return {
+        start: Math.max(0, center - halfWidth),
+        end: Math.min(segment.length, center + halfWidth),
+        openingType: opening.type === 'wicket' ? 'wicket' : opening.type === 'sliding-gate' ? 'sliding-gate' : 'gate',
+      };
+    })
+    .filter((interval) => interval.end - interval.start > 0.05)
+);
+
+/**
+ * Вычитает несколько проёмов из интервала между столбами.
+ * @param {number} intervalStart - Начало интервала, м.
+ * @param {number} intervalEnd - Конец интервала, м.
+ * @param {Array<{ start: number; end: number }>} openingIntervals - Проёмы на сегменте.
+ * @returns {Array<[number, number]>} Оставшиеся части интервала.
+ */
+const subtractMultipleOpenings = (
+  intervalStart: number,
+  intervalEnd: number,
+  openingIntervals: Array<{ start: number; end: number }>,
+): Array<[number, number]> => {
+  let parts: Array<[number, number]> = [[intervalStart, intervalEnd]];
+
+  openingIntervals.forEach((opening) => {
+    parts = parts.flatMap((part) => subtractOpeningFromInterval(part[0], part[1], opening.start, opening.end));
+  });
+
+  return parts.filter(([start, end]) => end - start > 0.05);
+};
+
+/**
+ * Формирует пролёты на одном сегменте с учётом проёмов.
  * @param {FenceSegment} segment - Сегмент контура.
  * @param {PostPlacement[]} segmentPosts - Столбы сегмента.
  * @param {number} baseHeight - Базовая высота, м.
  * @param {SlopeType} slope - Уклон.
- * @param {boolean} hasGates - Есть ворота.
- * @param {boolean} hasWicket - Есть калитка.
- * @param {number} gateWidth - Ширина ворот, м.
- * @param {number} wicketWidth - Ширина калитки, м.
+ * @param {FenceOpeningPlacement[]} [customOpenings] - Проёмы на сторонах схемы.
+ * @param {boolean} [hasGates] - Есть ворота (legacy, сегмент 0).
+ * @param {boolean} [hasWicket] - Есть калитка (legacy).
+ * @param {number} [gateWidth] - Ширина ворот, м.
+ * @param {number} [wicketWidth] - Ширина калитки, м.
  * @returns {FenceBay[]} Пролёты сегмента.
  */
 const buildSegmentBays = (
@@ -465,24 +555,31 @@ const buildSegmentBays = (
   segmentPosts: PostPlacement[],
   baseHeight: number,
   slope: SlopeType,
-  hasGates: boolean,
-  hasWicket: boolean,
-  gateWidth: number,
-  wicketWidth: number,
+  customOpenings: FenceOpeningPlacement[] = [],
+  hasGates = false,
+  hasWicket = false,
+  gateWidth = DEFAULT_GATE_WIDTH,
+  wicketWidth = DEFAULT_WICKET_WIDTH,
 ): FenceBay[] => {
   const bays: FenceBay[] = [];
-  const isFrontSegment = segment.index === 0;
+  const segmentOpenings = getSegmentOpeningIntervals(segment, customOpenings);
+  const isFrontSegment = segment.index === 0 && segmentOpenings.length === 0;
   const totalOpening = (hasGates ? gateWidth : 0) + (hasWicket ? wicketWidth : 0);
-  const canPlaceOpening = isFrontSegment && totalOpening > 0 && segment.length >= totalOpening + 0.4;
-  const openingStart = canPlaceOpening ? (segment.length - totalOpening) / 2 : null;
-  const openingEnd = openingStart !== null ? openingStart + totalOpening : null;
+  const canPlaceLegacyOpening = isFrontSegment && totalOpening > 0 && segment.length >= totalOpening + 0.4;
+  const legacyOpeningStart = canPlaceLegacyOpening ? (segment.length - totalOpening) / 2 : null;
+  const legacyOpeningEnd = legacyOpeningStart !== null ? legacyOpeningStart + totalOpening : null;
+
+  const legacyIntervals = legacyOpeningStart !== null && legacyOpeningEnd !== null
+    ? [{ start: legacyOpeningStart, end: legacyOpeningEnd }]
+    : [];
+
+  const openingIntervals = segmentOpenings.length > 0 ? segmentOpenings : legacyIntervals;
 
   for (let i = 0; i < segmentPosts.length - 1; i += 1) {
     const intervalStart = getDistanceOnSegment(segmentPosts[i].position, segment);
     const intervalEnd = getDistanceOnSegment(segmentPosts[i + 1].position, segment);
-
-    const fillIntervals = openingStart !== null && openingEnd !== null
-      ? subtractOpeningFromInterval(intervalStart, intervalEnd, openingStart, openingEnd)
+    const fillIntervals = openingIntervals.length > 0
+      ? subtractMultipleOpenings(intervalStart, intervalEnd, openingIntervals)
       : [[intervalStart, intervalEnd] as [number, number]];
 
     fillIntervals.forEach(([fillStart, fillEnd]) => {
@@ -502,12 +599,36 @@ const buildSegmentBays = (
     });
   }
 
-  if (canPlaceOpening && openingStart !== null) {
+  if (segmentOpenings.length > 0) {
+    segmentOpenings.forEach((opening) => {
+      const openingBay = createBayFromDistances(
+        segment,
+        opening.start,
+        opening.end,
+        segment.index,
+        baseHeight,
+        slope,
+        segmentPosts,
+        {
+          isOpening: true,
+          openingType: opening.openingType,
+        },
+      );
+
+      if (openingBay) {
+        bays.push(openingBay);
+      }
+    });
+
+    return bays;
+  }
+
+  if (canPlaceLegacyOpening && legacyOpeningStart !== null) {
     if (hasGates) {
       const gateBay = createBayFromDistances(
         segment,
-        openingStart,
-        openingStart + gateWidth,
+        legacyOpeningStart,
+        legacyOpeningStart + gateWidth,
         segment.index,
         baseHeight,
         slope,
@@ -521,7 +642,7 @@ const buildSegmentBays = (
     }
 
     if (hasWicket) {
-      const wicketStart = openingStart + (hasGates ? gateWidth : 0);
+      const wicketStart = legacyOpeningStart + (hasGates ? gateWidth : 0);
       const wicketBay = createBayFromDistances(
         segment,
         wicketStart,
@@ -563,6 +684,7 @@ export const buildBays = (
   hasWicket: boolean,
   gateWidth: number = DEFAULT_GATE_WIDTH,
   wicketWidth: number = DEFAULT_WICKET_WIDTH,
+  customOpenings: FenceOpeningPlacement[] = [],
 ): FenceBay[] => (
   segments.flatMap((segment, segmentIndex) => (
     buildSegmentBays(
@@ -570,6 +692,7 @@ export const buildBays = (
       postsBySegment[segmentIndex] ?? [],
       baseHeight,
       slope,
+      customOpenings,
       hasGates,
       hasWicket,
       gateWidth,
@@ -609,6 +732,9 @@ export const computeFenceGeometry = (params: {
   length: number;
   height: number;
   corners: CornersCount;
+  vertices?: FenceVertex[];
+  closed?: boolean;
+  openings?: FenceOpeningPlacement[];
   postSpacing: number;
   postType: string;
   lagSection: string;
@@ -619,9 +745,10 @@ export const computeFenceGeometry = (params: {
   hasWicket: boolean;
   gateWidth?: number;
   wicketWidth?: number;
-  slope: SlopeType;
 }): FenceGeometry => {
-  const segments = buildSegments(params.length, params.corners);
+  const segments = params.vertices && params.vertices.length >= 2
+    ? buildSegmentsFromVertices(params.vertices, params.closed ?? true)
+    : buildSegments(params.length, params.corners);
   const { posts, postsBySegment } = buildPosts(segments, params.postSpacing, params.height, params.slope);
   const bays = buildBays(
     segments,
@@ -632,6 +759,7 @@ export const computeFenceGeometry = (params: {
     params.hasWicket,
     params.gateWidth ?? DEFAULT_GATE_WIDTH,
     params.wicketWidth ?? DEFAULT_WICKET_WIDTH,
+    params.openings ?? [],
   );
   const lagYPositions = getLagYPositions(params.height, params.lagRows);
   const postSize = parseProfileSection(params.postType);

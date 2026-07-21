@@ -32,6 +32,11 @@ const FenceScene = ({
   gateWidth,
   wicketWidth,
   corners,
+  vertices,
+  closed,
+  openings,
+  highlightedSegmentIndex = -1,
+  onSegmentHover,
   slope,
   color,
 }: FenceSceneProps) => {
@@ -51,6 +56,10 @@ const FenceScene = ({
     gateWidth,
     wicketWidth,
     corners,
+    vertices,
+    closed,
+    openings,
+    highlightedSegmentIndex,
     slope,
     color,
   });
@@ -61,12 +70,14 @@ const FenceScene = ({
     () => JSON.stringify({
       length, height, fenceType, metalThickness, coating, postType,
       postSpacing, lagRows, lagSection, foundationType, hasGates,
-      hasWicket, gateWidth, wicketWidth, corners, slope, color,
+      hasWicket, gateWidth, wicketWidth, corners, vertices, closed, openings,
+      highlightedSegmentIndex, onSegmentHover, slope, color,
     }),
     [
       length, height, fenceType, metalThickness, coating, postType,
       postSpacing, lagRows, lagSection, foundationType, hasGates,
-      hasWicket, gateWidth, wicketWidth, corners, slope, color,
+      hasWicket, gateWidth, wicketWidth, corners, vertices, closed, openings,
+      highlightedSegmentIndex, onSegmentHover, slope, color,
     ],
   );
 
@@ -104,6 +115,8 @@ const FenceScene = ({
           geometry={geometry}
           fenceType={fenceType}
           lagMaterial={materials.lag}
+          highlightedSegmentIndex={highlightedSegmentIndex}
+          onSegmentHover={onSegmentHover}
         />
 
         <FenceFillings
@@ -115,6 +128,8 @@ const FenceScene = ({
           meshMaterial={materials.mesh}
           mesh3dMaterial={materials.mesh3d}
           metalThickness={metalThickness}
+          highlightedSegmentIndex={highlightedSegmentIndex}
+          onSegmentHover={onSegmentHover}
         />
 
         <FenceOpenings bays={geometry.bays} gateMaterial={materials.gate} postMaterial={materials.post} />

@@ -8,6 +8,24 @@ export type SlopeType = 'none' | 'small' | 'medium' | 'large';
 
 export type CornersCount = number;
 
+/** Вершина контура забора в плоскости XZ (метры). */
+export interface FenceVertex {
+  x: number;
+  z: number;
+}
+
+/** Проём на стороне забора для 3D-визуализации. */
+export interface FenceOpeningPlacement {
+  /** Индекс стороны (сегмента). */
+  segmentIndex: number;
+  /** Позиция центра проёма вдоль стороны, 0–1. */
+  position: number;
+  /** Ширина проёма в метрах. */
+  width: number;
+  /** Тип проёма. */
+  type: 'wicket' | 'swing-gate' | 'sliding-gate';
+}
+
 /**
  * Пропсы 3D-модели забора, синхронизированные с параметрами калькулятора.
  */
@@ -42,6 +60,16 @@ export interface Fence3DProps {
   wicketWidth?: number;
   /** Количество углов: 0 — прямая, 2 — П-образный, 3 — треугольник, 4 — прямоугольник, 5+ — многоугольник. */
   corners: CornersCount;
+  /** Произвольный контур участка. При наличии заменяет corners/length для геометрии. */
+  vertices?: FenceVertex[];
+  /** Замкнутый ли контур. */
+  closed?: boolean;
+  /** Проёмы на сторонах схемы. */
+  openings?: FenceOpeningPlacement[];
+  /** Индекс подсвеченной стороны (-1 — нет подсветки). */
+  highlightedSegmentIndex?: number;
+  /** Колбэк при наведении на сторону в 3D. */
+  onSegmentHover?: (segmentIndex: number) => void;
   /** Уклон участка. */
   slope: SlopeType;
   /** Цвет окрашенного покрытия (hex). */
@@ -81,7 +109,7 @@ export interface FenceBay {
   endHeight: number;
   segmentIndex: number;
   isOpening?: boolean;
-  openingType?: 'gate' | 'wicket';
+  openingType?: 'gate' | 'wicket' | 'sliding-gate';
 }
 
 /** Распарсенные размеры профиля «AxB» в метрах. */
